@@ -5,6 +5,7 @@ export const STATUS_STYLE: Record<TicketStatus, string> = {
   AWAITING_HITL: "bg-marigold-soft text-marigold border-marigold/30",
   DISPATCHED: "bg-leaf-soft text-leaf border-leaf/30",
   REJECTED: "border-line text-muted",
+  FAILED: "bg-brick/10 text-brick border-brick/30",
 };
 
 export function StatusBadge({ status }: { status: TicketStatus }) {
@@ -15,10 +16,12 @@ export function StatusBadge({ status }: { status: TicketStatus }) {
   );
 }
 
-export default function TicketQueue({ tickets, selected, onSelect }: {
+export default function TicketQueue({ tickets, selected, onSelect, onMore }: {
   tickets: Ticket[];
   selected: string | null;
   onSelect: (id: string) => void;
+  /** Present while older tickets remain. */
+  onMore?: () => void;
 }) {
   return (
     <section className="card">
@@ -39,6 +42,13 @@ export default function TicketQueue({ tickets, selected, onSelect }: {
               </button>
             </li>
           ))}
+          {onMore && (
+            <li>
+              <button type="button" onClick={onMore} className="w-full py-1 text-xs text-leaf hover:underline">
+                Show older tickets
+              </button>
+            </li>
+          )}
         </ul>
       )}
     </section>

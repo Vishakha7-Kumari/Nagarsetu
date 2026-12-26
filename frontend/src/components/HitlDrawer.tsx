@@ -1,10 +1,13 @@
 "use client";
 
-import { useState } from "react";
-import { BadgeCheck, Gavel, ShieldAlert, X } from "lucide-react";
-import { decide, rupees } from "@/lib/api";
+import { useEffect, useState } from "react";
+import { BadgeCheck, Gavel, RotateCcw, ShieldAlert, TriangleAlert, X } from "lucide-react";
+import { decide, retryTicket, rupees } from "@/lib/api";
 import { DEPARTMENTS, type Department, type Ticket } from "@/lib/types";
 import HoldButton from "./HoldButton";
+import { useTelemetry } from "./Telemetry";
+
+const KEY_STORE = "nagarsetu.commissionerKey";
 
 function Fact({ label, value }: { label: string; value: React.ReactNode }) {
   return (
@@ -26,17 +29,54 @@ export default function HitlDrawer({ ticket, reasons, onDecided }: {
   const [error, setError] = useState("");
   const { jurisdiction, audit, work_order: order, receipt, debate_rounds: rounds, triage } = ticket.state;
 
-  async function answer(approved: boolean) {
+  const { authRequired } = useTelemetry();
+  const [key, setKey] = useState("");
+  useEffect(() => setKey(sessionStorage.getItem(KEY_STORE) ?? ""), []);
+
+  async function send(action: () => Promise<unknown>) {
     setBusy(true);
     setError("");
     try {
-      await decide(ticket.ticket_id, approved, override || undefined);
+      await action();
       onDecided();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not send the decision.");
+      setError(err instanceof Error ? err.message : "Could not send that.");
     } finally {
       setBusy(false);
     }
+  }
+  const answer = (approved: boolean) =>
+    send(() => decide(ticket.ticket_id, approved, override || undefined, key));
+
+  const keyField = authRequired && (
+    <label className="text-xs text-muted">
+      Commissioner key
+      <input type="password" autoComplete="off" value={key} className="field mt-1 text-ink"
+        onChange={(e) => {
+          setKey(e.target.value);
+          sessionStorage.setItem(KEY_STORE, e.target.value);
+        }} />
+    </label>
+  );
+
+  if (ticket.status === "FAILED") {
+    return (
+      <section className="card mt-4 border-2 border-brick/40" aria-label="Processing failed">
+        <p className="flex items-start gap-2 text-sm text-brick">
+          <TriangleAlert className="size-4 shrink-0" aria-hidden />
+          We could not finish this case. Your complaint is saved.
+        </p>
+        <p className="mt-1 text-xs break-words text-muted">{ticket.state.error}</p>
+        <div className="mt-3 flex flex-wrap items-end gap-2">
+          {keyField}
+          <button type="button" disabled={busy} onClick={() => send(() => retryTicket(ticket.ticket_id, key))}
+            className="flex items-center gap-2 rounded-full bg-leaf px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">
+            <RotateCcw className="size-4" aria-hidden /> Try again
+          </button>
+        </div>
+        {error && <p role="alert" className="mt-2 text-xs text-brick">{error}</p>}
+      </section>
+    );
   }
 
   if (ticket.status === "DISPATCHED" && receipt && order) {
@@ -107,6 +147,7 @@ export default function HitlDrawer({ ticket, reasons, onDecided }: {
             ))}
           </select>
         </label>
+        {keyField}
         <HoldButton disabled={busy} onConfirm={() => answer(true)}>
           Hold to approve &amp; dispatch
         </HoldButton>

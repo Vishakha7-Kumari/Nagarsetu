@@ -152,7 +152,8 @@ export default function DebateStream({ ticketId, onEvents, children }: {
       if (event.seq <= (log.at(-1)?.seq ?? 0)) return;
       log = [...log, event];
       setEvents(log);
-      if (event.type === "workflow_completed") {
+      // A failed case can be retried, so keep listening to it.
+      if (event.type === "workflow_completed" && event.data.status !== "FAILED") {
         source.close();
         setConnection("closed");
       }
@@ -203,7 +204,9 @@ export default function DebateStream({ ticketId, onEvents, children }: {
       </div>
       <ol>
         {chapters(shown).map((chapter, i, all) => {
-          const { title, icon: Icon } = PHASES[chapter.phase];
+          const { icon: Icon } = PHASES[chapter.phase];
+          const failed = chapter.events.some((e) => e.type === "workflow_completed" && e.data.status === "FAILED");
+          const title = failed ? "Something went wrong on our side" : PHASES[chapter.phase].title;
           return (
             <li key={chapter.events[0]!.seq} className="relative animate-rise pb-5 pl-11 last:pb-0">
               {i < all.length - 1 && <span aria-hidden className="absolute top-8 bottom-0 left-4 w-0.5 bg-leaf/30" />}

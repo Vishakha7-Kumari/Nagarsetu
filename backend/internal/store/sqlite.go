@@ -30,6 +30,17 @@ var (
 // dateLayout is how calendar dates are stored.
 const dateLayout = "2006-01-02"
 
+// ticketsTable is also used to rebuild the table during migration.
+const ticketsTable = `
+CREATE TABLE IF NOT EXISTS tickets (
+	ticket_id    TEXT PRIMARY KEY,
+	status       TEXT NOT NULL CHECK (status IN ('PROCESSING','AWAITING_HITL','DISPATCHED','REJECTED','FAILED')),
+	payload_json TEXT NOT NULL,
+	state_json   TEXT NOT NULL,
+	created_at   INTEGER NOT NULL,
+	updated_at   INTEGER NOT NULL
+);`
+
 const schema = `
 CREATE TABLE IF NOT EXISTS gis_wards (
 	ward_id               INTEGER PRIMARY KEY,
@@ -65,14 +76,7 @@ CREATE TABLE IF NOT EXISTS weather_alerts (
 	description     TEXT    NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS tickets (
-	ticket_id    TEXT PRIMARY KEY,
-	status       TEXT NOT NULL CHECK (status IN ('PROCESSING','AWAITING_HITL','DISPATCHED','REJECTED')),
-	payload_json TEXT NOT NULL,
-	state_json   TEXT NOT NULL,
-	created_at   INTEGER NOT NULL,
-	updated_at   INTEGER NOT NULL
-);
+` + ticketsTable + `
 
 CREATE TABLE IF NOT EXISTS ticket_events (
 	ticket_id  TEXT    NOT NULL REFERENCES tickets(ticket_id) ON DELETE CASCADE,
@@ -111,7 +115,12 @@ func Open(ctx context.Context, path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("store: migrate: %w", err)
 	}
-	return &Store{db: db, now: func() time.Time { return time.Now().UTC() }}, nil
+	s := &Store{db: db, now: func() time.Time { return time.Now().UTC() }}
+	if err := s.migrate(ctx); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("store: migrate: %w", err)
+	}
+	return s, nil
 }
 
 // Close releases the database.
@@ -254,25 +263,6 @@ func (s *Store) GetTicket(ctx context.Context, id string) (domain.Ticket, error)
 	return t, nil
 }
 
-// ListTickets returns every ticket, newest first.
-func (s *Store) ListTickets(ctx context.Context) ([]domain.Ticket, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+ticketColumns+` FROM tickets ORDER BY created_at DESC, ticket_id`)
-	if err != nil {
-		return nil, fmt.Errorf("store: list tickets: %w", err)
-	}
-	defer rows.Close()
-
-	out := []domain.Ticket{} // encodes as [] rather than null
-	for rows.Next() {
-		t, err := scanTicket(rows)
-		if err != nil {
-			return nil, fmt.Errorf("store: list tickets: %w", err)
-		}
-		out = append(out, t)
-	}
-	return out, rows.Err()
-}
-
 // SaveState checkpoints the agent state and sets the ticket status.
 func (s *Store) SaveState(ctx context.Context, id string, status domain.TicketStatus, state domain.AgentState) error {
 	if !status.Valid() {
@@ -296,32 +286,6 @@ func (s *Store) SaveState(ctx context.Context, id string, status domain.TicketSt
 		return ErrNotFound
 	}
 	return nil
-}
-
-// TransitionStatus moves a ticket from one status to another atomically. Only
-// one of several concurrent callers succeeds, which stops a paused ticket from
-// being approved, and therefore dispatched, twice.
-func (s *Store) TransitionStatus(ctx context.Context, id string, from, to domain.TicketStatus) error {
-	if !to.Valid() {
-		return fmt.Errorf("store: invalid status %q", to)
-	}
-	res, err := s.db.ExecContext(ctx,
-		`UPDATE tickets SET status = ?, updated_at = ? WHERE ticket_id = ? AND status = ?`,
-		to, s.now().UnixNano(), id, from)
-	if err != nil {
-		return fmt.Errorf("store: transition: %w", err)
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("store: transition: %w", err)
-	}
-	if n == 1 {
-		return nil
-	}
-	if _, err := s.GetTicket(ctx, id); err != nil {
-		return err
-	}
-	return ErrStatusConflict
 }
 
 // AppendEvent records an event, assigning its sequence number and timestamp.

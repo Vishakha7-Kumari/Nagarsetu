@@ -15,12 +15,15 @@ const (
 	StatusAwaitingHITL TicketStatus = "AWAITING_HITL"
 	StatusDispatched   TicketStatus = "DISPATCHED"
 	StatusRejected     TicketStatus = "REJECTED"
+	// StatusFailed means the system, not a person or the intake filter, could not
+	// finish the ticket. It can be retried.
+	StatusFailed TicketStatus = "FAILED"
 )
 
 // Valid reports whether s is a known status.
 func (s TicketStatus) Valid() bool {
 	switch s {
-	case StatusProcessing, StatusAwaitingHITL, StatusDispatched, StatusRejected:
+	case StatusProcessing, StatusAwaitingHITL, StatusDispatched, StatusRejected, StatusFailed:
 		return true
 	}
 	return false
@@ -109,6 +112,7 @@ type AuditFinding struct {
 	ContractorName   string `json:"contractor_name,omitempty"`
 	TenderID         string `json:"tender_id,omitempty"`
 	EstimatedCostINR int64  `json:"estimated_cost_inr"`
+	ContractorURL    string `json:"contractor_a2a_endpoint,omitempty"`
 	WeatherRisk      string `json:"weather_risk"`
 	Reasoning        string `json:"reasoning"`
 }

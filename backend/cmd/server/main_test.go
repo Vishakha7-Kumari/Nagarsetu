@@ -15,14 +15,19 @@ import (
 	"nagarsetu/backend/internal/a2a"
 	"nagarsetu/backend/internal/agents"
 	"nagarsetu/backend/internal/domain"
+	"nagarsetu/backend/internal/metrics"
 	"nagarsetu/backend/internal/mockcontractor"
 	"nagarsetu/backend/internal/store"
 )
 
 const origin = "http://localhost:3000"
 
-func newTestServer(t *testing.T) *httptest.Server {
+func newTestServer(t *testing.T, custom ...options) *httptest.Server {
 	t.Helper()
+	opts := options{workers: 2, queueLimit: 10}
+	if len(custom) > 0 {
+		opts = custom[0]
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	db, err := store.Open(ctx, filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
@@ -39,7 +44,10 @@ func newTestServer(t *testing.T) *httptest.Server {
 	}
 	a := newAPI(ctx, db, agents.New(agents.Config{
 		Store: db, Models: agents.NewOfflineModels(), Toolset: toolset, Dispatcher: a2a.New(), ContractorURL: url,
-	}), "offline", origin)
+	}), metrics.New(), "offline", origin, opts)
+	if err := a.start(ctx); err != nil {
+		t.Fatal(err)
+	}
 	server := httptest.NewServer(a.handler())
 	t.Cleanup(func() {
 		cancel()
@@ -126,10 +134,11 @@ func TestPauseApproveDispatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer list.Body.Close()
-	var tickets []domain.Ticket
-	if err := json.NewDecoder(list.Body).Decode(&tickets); err != nil {
+	var page struct{ Tickets []domain.Ticket }
+	if err := json.NewDecoder(list.Body).Decode(&page); err != nil {
 		t.Fatal(err)
 	}
+	tickets := page.Tickets
 	if len(tickets) != 1 || tickets[0].Status != domain.StatusDispatched || tickets[0].State.WorkOrder.Department != domain.DeptPWD {
 		t.Errorf("tickets = %+v", tickets)
 	}
@@ -169,5 +178,109 @@ func TestCORS(t *testing.T) {
 		if res.StatusCode != want {
 			t.Errorf("%s: %d, want %d", from, res.StatusCode, want)
 		}
+	}
+}
+
+const complaint = `{"description":"Deep pothole on the road","latitude":30.89,"longitude":75.87}`
+
+func TestCommissionerKey(t *testing.T) {
+	server := newTestServer(t, options{workers: 1, queueLimit: 10, commissionerKey: "test-key"})
+	for header, want := range map[string]int{
+		"": http.StatusUnauthorized, "Bearer wrong": http.StatusUnauthorized, "test-key": http.StatusUnauthorized,
+		"Bearer test-key": http.StatusNotFound, // authorised, but no such ticket
+	} {
+		for _, action := range []string{"/decision", "/retry"} {
+			req, _ := http.NewRequest(http.MethodPost, server.URL+"/api/tickets/NS-NONE"+action, strings.NewReader(`{"approved":true}`))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Authorization", header)
+			res, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			res.Body.Close()
+			if res.StatusCode != want {
+				t.Errorf("%q %s: %d, want %d", header, action, res.StatusCode, want)
+			}
+		}
+	}
+}
+
+func TestBackpressure(t *testing.T) {
+	limited := newTestServer(t, options{workers: 1, queueLimit: 10, perMinuteCap: 2})
+	var got []int
+	for range 3 {
+		status, _ := post(t, limited.URL+"/api/tickets", "application/json", complaint)
+		got = append(got, status)
+	}
+	if got[0] != 202 || got[1] != 202 || got[2] != http.StatusTooManyRequests {
+		t.Errorf("rate limit: %v", got)
+	}
+	full := newTestServer(t, options{workers: 1, queueLimit: 0})
+	if status, _ := post(t, full.URL+"/api/tickets", "application/json", complaint); status != http.StatusServiceUnavailable {
+		t.Errorf("full queue: %d", status)
+	}
+}
+
+func TestOperationalEndpoints(t *testing.T) {
+	server := newTestServer(t)
+	post(t, server.URL+"/api/tickets", "application/json", complaint)
+	for path, want := range map[string]string{
+		"/api/health": `"status":"ok"`, "/api/stats": `"by_status"`, "/metrics": "nagarsetu_queue_depth",
+		"/api/tickets?limit=1": `"next_cursor"`,
+	} {
+		res, err := http.Get(server.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(res.Body)
+		res.Body.Close()
+		if res.StatusCode != 200 || !strings.Contains(string(body), want) {
+			t.Errorf("%s: %d %s", path, res.StatusCode, body)
+		}
+	}
+	res, err := http.Get(server.URL + "/api/tickets?limit=1000")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusBadRequest {
+		t.Errorf("oversized page: %d", res.StatusCode)
+	}
+}
+
+func TestChangeFeed(t *testing.T) {
+	server := newTestServer(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+"/api/events", nil)
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	scan := bufio.NewScanner(res.Body)
+	messages := 0
+	for scan.Scan() {
+		if scan.Text() != "data: changed" {
+			continue
+		}
+		if messages++; messages == 2 {
+			return
+		}
+		post(t, server.URL+"/api/tickets", "application/json", complaint)
+	}
+	t.Fatalf("got %d change messages: %v", messages, scan.Err())
+}
+
+func TestLimiterRefills(t *testing.T) {
+	now := time.Now()
+	l := newLimiter(1)
+	l.now = func() time.Time { return now }
+	if !l.allow("a") || l.allow("a") || !l.allow("b") {
+		t.Fatal("limit not applied per client")
+	}
+	now = now.Add(time.Minute)
+	if !l.allow("a") {
+		t.Error("bucket did not refill")
 	}
 }

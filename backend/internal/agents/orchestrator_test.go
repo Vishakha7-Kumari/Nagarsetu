@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"nagarsetu/backend/internal/a2a"
 	"nagarsetu/backend/internal/domain"
@@ -49,6 +50,7 @@ func newHarness(t *testing.T) (*Orchestrator, *store.Store, *flaky) {
 	o := New(Config{
 		Store: db, Models: NewOfflineModels(), Toolset: toolset, Dispatcher: dispatcher,
 		ContractorURL: url, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Policy: Policy{Attempts: 3, Timeout: 5 * time.Second, Backoff: time.Millisecond},
 	})
 	return o, db, dispatcher
 }
@@ -211,7 +213,9 @@ func TestRecoverFinishesInterruptedTickets(t *testing.T) {
 	if err != nil || len(pending) != 1 {
 		t.Fatalf("Interrupted = %d tickets, err %v", len(pending), err)
 	}
-	o.Recover(ctx, pending)
+	for _, ticket := range pending {
+		o.Handle(ctx, ticket.TicketID)
+	}
 	if got := reload(t, db, created.TicketID); got.Status != domain.StatusDispatched {
 		t.Errorf("status = %s, error = %q", got.Status, got.State.Error)
 	}

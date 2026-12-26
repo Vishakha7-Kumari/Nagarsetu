@@ -2,12 +2,12 @@ import type { Department, Ticket } from "./types";
 
 export const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://127.0.0.1:8080";
 
-async function request<T>(path: string, body?: unknown): Promise<T> {
+async function request<T>(path: string, body?: unknown, key?: string): Promise<T> {
   const res = await fetch(`${API_URL}${path}`, {
     cache: "no-store",
     ...(body !== undefined && {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...(key && { Authorization: `Bearer ${key}` }) },
       body: JSON.stringify(body),
     }),
   });
@@ -24,13 +24,25 @@ export interface NewTicket {
   image_mime_type?: string;
 }
 
-export const getHealth = () => request<{ status: string; llm_mode: "gemini" | "offline" }>("/api/health");
-export const listTickets = () => request<Ticket[]>("/api/tickets");
+export interface Health {
+  status: string;
+  llm_mode: "gemini" | "offline";
+  auth_required: boolean;
+  queue_depth: number;
+}
+
+export const getHealth = () => request<Health>("/api/health");
+export const getStats = () => request<{ saved_inr: number }>("/api/stats");
+export const listTickets = (cursor = "") =>
+  request<{ tickets: Ticket[]; next_cursor: string }>(`/api/tickets?cursor=${encodeURIComponent(cursor)}`);
 export const createTicket = (t: NewTicket) => request<{ ticket_id: string }>("/api/tickets", t);
-export const decide = (id: string, approved: boolean, overrideDept?: Department) =>
-  request<{ ticket_id: string }>(`/api/tickets/${encodeURIComponent(id)}/decision`, {
-    approved,
-    override_dept: overrideDept,
-  });
+export const decide = (id: string, approved: boolean, overrideDept?: Department, key?: string) =>
+  request<{ ticket_id: string }>(
+    `/api/tickets/${encodeURIComponent(id)}/decision`,
+    { approved, override_dept: overrideDept },
+    key,
+  );
+export const retryTicket = (id: string, key?: string) =>
+  request<{ ticket_id: string }>(`/api/tickets/${encodeURIComponent(id)}/retry`, {}, key);
 
 export const rupees = (n: number) => `₹${n.toLocaleString("en-IN")}`;

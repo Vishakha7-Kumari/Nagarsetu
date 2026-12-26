@@ -6,13 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"slices"
 	"sync"
 
 	"golang.org/x/sync/errgroup"
 	"google.golang.org/adk/tool"
 
 	"nagarsetu/backend/internal/domain"
+	"nagarsetu/backend/internal/metrics"
 	"nagarsetu/backend/internal/store"
 )
 
@@ -47,6 +47,8 @@ type Config struct {
 	Dispatcher    Dispatcher
 	ContractorURL string // used when no warranty contractor applies
 	Log           *slog.Logger
+	Policy        Policy            // zero value means DefaultPolicy
+	Metrics       *metrics.Registry // optional
 }
 
 // Orchestrator runs the agent workflow and publishes its events.
@@ -57,6 +59,8 @@ type Orchestrator struct {
 	dispatcher    Dispatcher
 	contractorURL string
 	log           *slog.Logger
+	policy        Policy
+	metrics       *metrics.Registry
 
 	mu   sync.Mutex
 	subs map[string]map[chan struct{}]struct{}
@@ -70,14 +74,19 @@ func New(cfg Config) *Orchestrator {
 	if cfg.ContractorURL == "" {
 		cfg.ContractorURL = store.DefaultContractorURL
 	}
+	if cfg.Policy.Attempts == 0 {
+		cfg.Policy = DefaultPolicy
+	}
 	return &Orchestrator{
+		policy: cfg.Policy, metrics: cfg.Metrics,
 		db: cfg.Store, models: cfg.Models, toolset: cfg.Toolset, dispatcher: cfg.Dispatcher,
 		contractorURL: cfg.ContractorURL, log: cfg.Log, subs: map[string]map[chan struct{}]struct{}{},
 	}
 }
 
 // Subscribe returns a channel that is signalled whenever a ticket gets a new
-// event. Signals coalesce, so the reader fetches events from the store.
+// event, or any ticket if ticketID is empty. Signals coalesce, so the reader
+// fetches from the store.
 func (o *Orchestrator) Subscribe(ticketID string) (<-chan struct{}, func()) {
 	ch := make(chan struct{}, 1)
 	o.mu.Lock()
@@ -108,10 +117,12 @@ func (o *Orchestrator) emit(ctx context.Context, ticketID string, typ domain.Eve
 	o.log.Info("workflow event", "ticket_id", ticketID, "type", typ, "agent", agentName)
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	for ch := range o.subs[ticketID] {
-		select {
-		case ch <- struct{}{}:
-		default:
+	for _, key := range []string{ticketID, ""} {
+		for ch := range o.subs[key] {
+			select {
+			case ch <- struct{}{}:
+			default:
+			}
 		}
 	}
 }
@@ -131,43 +142,77 @@ func (o *Orchestrator) finish(ctx context.Context, ticketID string, status domai
 	if err := o.db.SaveState(ctx, ticketID, status, state); err != nil {
 		return err
 	}
+	o.metrics.Add(fmt.Sprintf("nagarsetu_workflows_total{outcome=%q}", outcome), 1)
 	o.emit(ctx, ticketID, domain.EventWorkflowCompleted, "orchestrator",
 		map[string]string{"status": string(status), "outcome": outcome, "reason": reason})
 	return nil
 }
 
-// Process runs a new ticket until it is dispatched, rejected or paused.
+// Handle carries a queued ticket forward, whether it is new, decided, retried or
+// left over from a restart.
+func (o *Orchestrator) Handle(ctx context.Context, ticketID string) {
+	ticket, err := o.db.GetTicket(ctx, ticketID)
+	if err != nil {
+		o.log.Error("cannot load ticket", "ticket_id", ticketID, "error", err)
+		return
+	}
+	if ticket.State.Decision != nil {
+		o.Resume(ctx, ticketID)
+	} else {
+		o.Process(ctx, ticketID)
+	}
+}
+
+// Process runs a ticket until it is dispatched, rejected or paused, continuing
+// from its last checkpoint.
 func (o *Orchestrator) Process(ctx context.Context, ticketID string) {
 	ticket, err := o.db.GetTicket(ctx, ticketID)
 	if err != nil {
 		o.log.Error("cannot load ticket", "ticket_id", ticketID, "error", err)
 		return
 	}
-	state := domain.AgentState{}
+	if ticket.Status != domain.StatusProcessing {
+		return
+	}
+	state := ticket.State
+	state.Error = ""
 	err = o.run(ctx, ticket, &state)
-	// On shutdown the ticket stays PROCESSING and Recover picks it up.
+	// On shutdown the ticket stays PROCESSING and is queued again at startup.
 	if err == nil || ctx.Err() != nil {
 		return
 	}
 	o.log.Error("workflow failed", "ticket_id", ticketID, "error", err)
+	// Keep the last checkpoint, not a half-finished step, for the retry.
+	if saved, loadErr := o.db.GetTicket(ctx, ticketID); loadErr == nil {
+		state = saved.State
+	}
 	state.Error = err.Error()
-	if err := o.finish(ctx, ticketID, domain.StatusRejected, state, OutcomeError, state.Error); err != nil {
+	if err := o.finish(ctx, ticketID, domain.StatusFailed, state, OutcomeError, state.Error); err != nil {
 		o.log.Error("cannot record failure", "ticket_id", ticketID, "error", err)
 	}
 }
 
+// run performs the steps the checkpoint does not already cover.
 func (o *Orchestrator) run(ctx context.Context, ticket domain.Ticket, state *domain.AgentState) error {
 	id, c := ticket.TicketID, ticket.Complaint
 	checkpoint := func() error { return o.db.SaveState(ctx, id, domain.StatusProcessing, *state) }
+	if state.WorkOrder != nil {
+		return o.gate(ctx, id, state)
+	}
 
 	// Step 1: intake.
-	o.started(ctx, id, "intake", "Triaging the complaint.")
-	triage, err := o.intake(ctx, c)
-	if err != nil {
-		return err
+	if state.Triage == nil {
+		o.started(ctx, id, "intake", "Triaging the complaint.")
+		triage, err := retry(ctx, o, "intake", func(ctx context.Context) (domain.TriageAssessment, error) {
+			return o.intake(ctx, c)
+		})
+		if err != nil {
+			return err
+		}
+		state.Triage = &triage
+		o.say(ctx, id, domain.DebateMessage{From: "intake", To: "supervisor", Message: triage.HazardSummary}, triage)
 	}
-	state.Triage = &triage
-	o.say(ctx, id, domain.DebateMessage{From: "intake", To: "supervisor", Message: triage.HazardSummary}, triage)
+	triage := state.Triage
 	if triage.IsSpam {
 		return o.finish(ctx, id, domain.StatusRejected, *state, OutcomeSpam, "Not a civic infrastructure complaint.")
 	}
@@ -187,49 +232,52 @@ func (o *Orchestrator) run(ctx context.Context, ticket domain.Ticket, state *dom
 		Description: c.Description, Latitude: c.Location.Latitude, Longitude: c.Location.Longitude,
 		WardID: ward.WardID, Category: triage.Category, Severity: string(triage.Severity),
 	}
-	jurisdiction, audit, err := o.fanOut(ctx, id, in)
-	if err != nil {
-		return err
-	}
-
-	// Fixed rule: a heavy rain alert makes drainage and electrical hazards critical.
-	if audit.heavyRain && (triage.Category == "drainage" || triage.Category == "electrical") && triage.Severity != domain.SeverityCritical {
-		message := fmt.Sprintf("Heavy rain is due within 12 hours: severity raised from %s to critical.", triage.Severity)
-		triage.Severity = domain.SeverityCritical
-		in.Severity = string(triage.Severity)
-		o.say(ctx, id, domain.DebateMessage{From: "auditor", To: "supervisor", Message: message}, nil)
-	}
-	audit.finding.EstimatedCostINR = estimateCost(triage.Category, triage.Severity)
-	state.Jurisdiction, state.Audit = &jurisdiction, &audit.finding
-	o.say(ctx, id, domain.DebateMessage{From: "router", To: "supervisor", Message: jurisdiction.Reasoning}, jurisdiction)
-	o.say(ctx, id, domain.DebateMessage{From: "auditor", To: "supervisor", Message: audit.finding.Reasoning}, audit.finding)
-	if err := checkpoint(); err != nil {
-		return err
+	if state.Jurisdiction == nil || state.Audit == nil {
+		jurisdiction, audit, err := o.fanOut(ctx, id, in)
+		if err != nil {
+			return err
+		}
+		// Fixed rule: a heavy rain alert makes drainage and electrical hazards critical.
+		if audit.heavyRain && (triage.Category == "drainage" || triage.Category == "electrical") && triage.Severity != domain.SeverityCritical {
+			message := fmt.Sprintf("Heavy rain is due within 12 hours: severity raised from %s to critical.", triage.Severity)
+			triage.Severity = domain.SeverityCritical
+			in.Severity = string(triage.Severity)
+			o.say(ctx, id, domain.DebateMessage{From: "auditor", To: "supervisor", Message: message}, nil)
+		}
+		audit.finding.EstimatedCostINR = estimateCost(triage.Category, triage.Severity)
+		state.Jurisdiction, state.Audit = &jurisdiction, &audit.finding
+		o.say(ctx, id, domain.DebateMessage{From: "router", To: "supervisor", Message: jurisdiction.Reasoning}, jurisdiction)
+		o.say(ctx, id, domain.DebateMessage{From: "auditor", To: "supervisor", Message: audit.finding.Reasoning}, audit.finding)
+		if err := checkpoint(); err != nil {
+			return err
+		}
 	}
 
 	// Step 3: bounded debate.
 	o.started(ctx, id, "supervisor", "Reviewing the specialists' findings.")
-	if needsDebate(jurisdiction, audit.finding) {
-		for round := 1; round <= maxDebateRounds; round++ {
-			in.Findings = map[string]any{"jurisdiction": jurisdiction, "audit": audit.finding, "round": round}
-			crit, err := o.challenge(ctx, in)
+	if needsDebate(*state.Jurisdiction, *state.Audit) {
+		for round := state.DebateRounds + 1; round <= maxDebateRounds; round++ {
+			in.Findings = map[string]any{"jurisdiction": state.Jurisdiction, "audit": state.Audit, "round": round}
+			crit, err := retry(ctx, o, "supervisor", func(ctx context.Context) (critique, error) {
+				return o.challenge(ctx, in)
+			})
 			if err != nil {
 				return err
 			}
 			// A boundary dispute always gets both rounds.
-			if crit.Satisfied && round > 1 && !jurisdiction.BoundaryDisputeZone {
+			if crit.Satisfied && round > 1 && !state.Jurisdiction.BoundaryDisputeZone {
 				break
 			}
-			state.DebateRounds = round
 			o.record(ctx, id, state, domain.DebateMessage{Round: round, From: "supervisor", To: "router, auditor", Message: crit.Challenge}, nil)
 
 			revisedIn := in
 			revisedIn.Challenge, revisedIn.Findings = crit.Challenge, nil
-			cost := audit.finding.EstimatedCostINR
-			if jurisdiction, audit, err = o.fanOut(ctx, id, revisedIn); err != nil {
+			jurisdiction, audit, err := o.fanOut(ctx, id, revisedIn)
+			if err != nil {
 				return err
 			}
-			audit.finding.EstimatedCostINR = cost
+			audit.finding.EstimatedCostINR = state.Audit.EstimatedCostINR
+			state.Jurisdiction, state.Audit, state.DebateRounds = &jurisdiction, &audit.finding, round
 			o.record(ctx, id, state, domain.DebateMessage{Round: round, From: "router", To: "supervisor", Message: jurisdiction.Reasoning}, jurisdiction)
 			o.record(ctx, id, state, domain.DebateMessage{Round: round, From: "auditor", To: "supervisor", Message: audit.finding.Reasoning}, audit.finding)
 			if err := checkpoint(); err != nil {
@@ -241,27 +289,32 @@ func (o *Orchestrator) run(ctx context.Context, ticket domain.Ticket, state *dom
 		}
 	}
 
-	in.Findings = map[string]any{"jurisdiction": jurisdiction, "audit": audit.finding, "debate": state.Debate}
-	final, err := o.synthesize(ctx, in)
+	in.Findings = map[string]any{"jurisdiction": state.Jurisdiction, "audit": state.Audit, "debate": state.Debate}
+	final, err := retry(ctx, o, "supervisor", func(ctx context.Context) (synthesis, error) {
+		return o.synthesize(ctx, in)
+	})
 	if err != nil {
 		return err
 	}
 	order := domain.WorkOrder{
 		WorkOrderID: "WO-" + id, TicketID: id, Department: final.Department, Severity: triage.Severity,
 		Location: c.Location, Scope: final.Scope, BillingMode: domain.BillingMunicipalBudget,
-		ContractorURL: o.contractorURL, EstimatedCostINR: audit.finding.EstimatedCostINR,
+		ContractorURL: o.contractorURL, EstimatedCostINR: state.Audit.EstimatedCostINR,
 	}
-	if audit.finding.UnderDLPWarranty {
+	if state.Audit.UnderDLPWarranty {
 		order.BillingMode = domain.BillingDLPWarrantyFree
-		order.ContractorName, order.TenderID = audit.finding.ContractorName, audit.finding.TenderID
-		order.ContractorURL = audit.endpoint
+		order.ContractorName, order.TenderID = state.Audit.ContractorName, state.Audit.TenderID
+		order.ContractorURL = state.Audit.ContractorURL
 	}
-	state.Jurisdiction, state.Audit, state.WorkOrder = &jurisdiction, &audit.finding, &order
+	state.WorkOrder = &order
 	o.say(ctx, id, domain.DebateMessage{From: "supervisor", To: "dispatch", Message: order.Scope}, order)
+	return o.gate(ctx, id, state)
+}
 
-	// Step 4: human-in-the-loop gate.
+// gate is Step 4: it pauses for a person or goes on to dispatch.
+func (o *Orchestrator) gate(ctx context.Context, id string, state *domain.AgentState) error {
 	var reasons []string
-	if triage.Severity == domain.SeverityCritical {
+	if state.WorkOrder.Severity == domain.SeverityCritical {
 		reasons = append(reasons, "Severity is critical.")
 	}
 	if state.DebateRounds > 0 {
@@ -272,7 +325,6 @@ func (o *Orchestrator) run(ctx context.Context, ticket domain.Ticket, state *dom
 	}
 	return o.dispatch(ctx, id, state)
 }
-
 func needsDebate(j domain.JurisdictionDecision, a domain.AuditFinding) bool {
 	return j.Confidence < minConfidence || j.BoundaryDisputeZone ||
 		(a.UnderDLPWarranty && a.EstimatedCostINR > debateCostThreshold)
@@ -291,11 +343,15 @@ func (o *Orchestrator) fanOut(ctx context.Context, id string, in caseInput) (dom
 	o.started(ctx, id, "auditor", "Auditing warranty, budget and weather.")
 	g, gctx := errgroup.WithContext(ctx)
 	g.Go(func() (err error) {
-		jurisdiction, err = o.route(gctx, id, in)
+		jurisdiction, err = retry(gctx, o, "router", func(ctx context.Context) (domain.JurisdictionDecision, error) {
+			return o.route(ctx, id, in)
+		})
 		return err
 	})
 	g.Go(func() (err error) {
-		audit, err = o.audit(gctx, id, in)
+		audit, err = retry(gctx, o, "auditor", func(ctx context.Context) (auditResult, error) {
+			return o.audit(ctx, id, in)
+		})
 		return err
 	})
 	err := g.Wait()
@@ -319,15 +375,23 @@ func (o *Orchestrator) Decide(ctx context.Context, ticketID string, d domain.HIT
 	if d.OverrideDept != "" && !d.OverrideDept.Valid() {
 		return fmt.Errorf("%w: unknown department %q", ErrInvalidDecision, d.OverrideDept)
 	}
-	if err := o.db.TransitionStatus(ctx, ticketID, domain.StatusAwaitingHITL, domain.StatusProcessing); err != nil {
-		return err
-	}
 	ticket, err := o.db.GetTicket(ctx, ticketID)
 	if err != nil {
 		return err
 	}
 	ticket.State.Decision, ticket.State.Error = &d, ""
-	return o.db.SaveState(ctx, ticketID, domain.StatusProcessing, ticket.State)
+	// Claiming and recording are one statement, so a crash cannot lose the answer.
+	return o.db.ClaimTicket(ctx, ticketID, domain.StatusAwaitingHITL, ticket.State)
+}
+
+// Retry claims a FAILED ticket so it can be queued again from its checkpoint.
+func (o *Orchestrator) Retry(ctx context.Context, ticketID string) error {
+	ticket, err := o.db.GetTicket(ctx, ticketID)
+	if err != nil {
+		return err
+	}
+	ticket.State.Error = ""
+	return o.db.ClaimTicket(ctx, ticketID, domain.StatusFailed, ticket.State)
 }
 
 // Resume carries out a recorded decision, reloading state from the database.
@@ -360,7 +424,10 @@ func (o *Orchestrator) dispatch(ctx context.Context, id string, state *domain.Ag
 		return err
 	}
 	o.started(ctx, id, "dispatch", "Sending the work order to the contractor over A2A.")
-	receipt, err := o.dispatcher.Dispatch(ctx, *state.WorkOrder)
+	// Safe to repeat: contractors recognise the work order id.
+	receipt, err := retry(ctx, o, "dispatch", func(ctx context.Context) (domain.A2AReceipt, error) {
+		return o.dispatcher.Dispatch(ctx, *state.WorkOrder)
+	})
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -377,23 +444,7 @@ func (o *Orchestrator) dispatch(ctx context.Context, id string, state *domain.Ag
 }
 
 // Interrupted lists the tickets a restart left in PROCESSING. Call it before
-// accepting new tickets, so that none of them is picked up twice.
+// accepting new tickets, so that none of them is queued twice.
 func (o *Orchestrator) Interrupted(ctx context.Context) ([]domain.Ticket, error) {
-	tickets, err := o.db.ListTickets(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return slices.DeleteFunc(tickets, func(t domain.Ticket) bool { return t.Status != domain.StatusProcessing }), nil
-}
-
-// Recover finishes interrupted tickets. It blocks until they are done.
-func (o *Orchestrator) Recover(ctx context.Context, tickets []domain.Ticket) {
-	for _, t := range tickets {
-		o.log.Info("recovering ticket", "ticket_id", t.TicketID)
-		if t.State.Decision != nil {
-			o.Resume(ctx, t.TicketID)
-		} else {
-			o.Process(ctx, t.TicketID)
-		}
-	}
+	return o.db.ListByStatus(ctx, domain.StatusProcessing)
 }

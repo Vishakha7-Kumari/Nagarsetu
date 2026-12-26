@@ -159,7 +159,7 @@ func TestTicketCheckpointSurvivesReopen(t *testing.T) {
 		got.State.DebateRounds != 2 || got.State.Triage == nil || got.State.Triage.Severity != domain.SeverityCritical {
 		t.Errorf("checkpoint not restored: %+v", got)
 	}
-	list, err := reopened.ListTickets(ctx)
+	list, _, err := reopened.ListPage(ctx, 10, "")
 	if err != nil || len(list) != 1 {
 		t.Errorf("ListTickets = %d tickets, err %v", len(list), err)
 	}
@@ -177,9 +177,9 @@ func TestTicketErrors(t *testing.T) {
 	if err := s.SaveState(ctx, "NS-MISSING", "BOGUS", domain.AgentState{}); err == nil {
 		t.Error("SaveState accepted an invalid status")
 	}
-	err := s.TransitionStatus(ctx, "NS-MISSING", domain.StatusAwaitingHITL, domain.StatusProcessing)
+	err := s.ClaimTicket(ctx, "NS-MISSING", domain.StatusAwaitingHITL, domain.AgentState{})
 	if !errors.Is(err, ErrNotFound) {
-		t.Errorf("TransitionStatus: %v", err)
+		t.Errorf("ClaimTicket: %v", err)
 	}
 }
 
@@ -199,7 +199,7 @@ func TestOnlyOneDecisionWins(t *testing.T) {
 	var wg sync.WaitGroup
 	for range callers {
 		wg.Go(func() {
-			errs <- s.TransitionStatus(ctx, ticket.TicketID, domain.StatusAwaitingHITL, domain.StatusProcessing)
+			errs <- s.ClaimTicket(ctx, ticket.TicketID, domain.StatusAwaitingHITL, domain.AgentState{})
 		})
 	}
 	wg.Wait()

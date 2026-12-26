@@ -1,6 +1,6 @@
 // Mirrors of backend/internal/domain/models.go.
 
-export type TicketStatus = "PROCESSING" | "AWAITING_HITL" | "DISPATCHED" | "REJECTED";
+export type TicketStatus = "PROCESSING" | "AWAITING_HITL" | "DISPATCHED" | "REJECTED" | "FAILED";
 export type Severity = "low" | "medium" | "high" | "critical";
 export type Department = "PWD" | "Municipal_Corp" | "State_Electricity_Board";
 export type BillingMode = "DLP_WARRANTY_FREE" | "MUNICIPAL_BUDGET";

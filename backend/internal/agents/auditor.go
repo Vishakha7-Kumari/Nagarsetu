@@ -11,7 +11,6 @@ import (
 // auditResult pairs the finding with the tool facts the orchestrator needs.
 type auditResult struct {
 	finding   domain.AuditFinding
-	endpoint  string
 	heavyRain bool
 }
 
@@ -44,7 +43,7 @@ func (o *Orchestrator) audit(ctx context.Context, ticketID string, in caseInput)
 	}
 	if warranty.UnderDLPWarranty {
 		out.finding.ContractorName, out.finding.TenderID = warranty.ContractorName, warranty.TenderID
-		out.endpoint = warranty.ContractorEndpoint
+		out.finding.ContractorURL = warranty.ContractorEndpoint
 	}
 	out.heavyRain = weather.HeavyRainAlert
 	return out, nil

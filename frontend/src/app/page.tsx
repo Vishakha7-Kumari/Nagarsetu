@@ -10,7 +10,7 @@ import TicketQueue from "@/components/TicketQueue";
 import type { WorkflowEvent } from "@/lib/types";
 
 export default function Page() {
-  const { tickets, refresh } = useTelemetry();
+  const { tickets, hasMore, loadMore, refresh } = useTelemetry();
   const [selected, setSelected] = useState<string | null>(null);
   const [view, setView] = useState<{ events: WorkflowEvent[]; replaying: boolean }>({ events: [], replaying: false });
 
@@ -36,7 +36,7 @@ export default function Page() {
     <main className="mx-auto grid max-w-7xl gap-4 p-4 lg:grid-cols-[38fr_62fr]">
       <div className="min-w-0 space-y-4">
         <ComplaintForm onCreated={(id) => { select(id); void refresh(); }} />
-        <TicketQueue tickets={tickets} selected={selected} onSelect={select} />
+        <TicketQueue tickets={tickets} selected={selected} onSelect={select} onMore={hasMore ? loadMore : undefined} />
       </div>
       <div className="min-w-0 space-y-4">
         <AgentGraph events={view.events} />

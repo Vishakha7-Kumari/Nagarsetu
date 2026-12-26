@@ -22,6 +22,20 @@ A keyword-rule model stands in for Gemini. It runs through the same ADK agents a
 MCP tools, but it cannot read photos and only understands the obvious wording.
 The dashboard shows a badge while it is active.
 
+## Deploy
+
+The dashboard goes on Vercel and the backend on a container host.
+
+1. **Backend (Render):** create a Blueprint from this repository; it reads
+   `render.yaml`. `CORS_ORIGIN` can be any placeholder until step 3.
+2. **Dashboard (Vercel):** import the repository, set the root directory to
+   `frontend`, and set `NEXT_PUBLIC_API_URL` to the Render address.
+3. Set `CORS_ORIGIN` on Render to the Vercel address, without a trailing slash.
+
+Approving a ticket needs the `COMMISSIONER_KEY` that Render generated. On a free
+plan the service sleeps when idle and tickets are lost when it restarts. Behind the
+host's proxy the rate limit applies to all visitors together.
+
 ## Demo scenarios
 
 | Preset | What happens |

@@ -1,0 +1,19 @@
+# Render Blueprint for the backend. The dashboard is deployed on Vercel.
+services:
+  - type: web
+    name: nagarsetu-api
+    runtime: docker
+    plan: free # sleeps when idle, and the database resets on restart
+    rootDir: backend
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /api/health
+    envVars:
+      - key: COMMISSIONER_KEY
+        generateValue: true # read it in the Render dashboard to approve tickets
+      - key: CORS_ORIGIN
+        sync: false # the Vercel address, e.g. https://example.vercel.app
+      - key: LLM_MODE
+        value: offline # set to gemini after adding GEMINI_API_KEY
+      - key: GEMINI_API_KEY
+        sync: false

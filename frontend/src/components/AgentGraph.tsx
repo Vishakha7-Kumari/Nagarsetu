@@ -1,38 +1,32 @@
-import { ChevronRight } from "lucide-react";
+import { Truck } from "lucide-react";
 import type { WorkflowEvent } from "@/lib/types";
 
 type State = "idle" | "active" | "done" | "paused" | "stopped";
 type Agent = "intake" | "router" | "auditor" | "supervisor" | "dispatch";
 
 const DOT: Record<State, string> = {
-  idle: "bg-slate-600",
-  active: "bg-cyan-400 animate-pulse",
-  done: "bg-emerald-400",
-  paused: "bg-amber-400 animate-pulse",
-  stopped: "bg-rose-400",
+  idle: "border-line bg-surface",
+  active: "border-sky bg-sky animate-pulse",
+  done: "border-leaf bg-leaf",
+  paused: "border-marigold bg-marigold animate-pulse",
+  stopped: "border-brick bg-brick",
 };
 
-const STAGES: { title: string; agents: [Agent, string][] }[] = [
-  { title: "Intake", agents: [["intake", "Field intake"]] },
-  { title: "Router || Auditor", agents: [["router", "Jurisdiction"], ["auditor", "DLP + weather"]] },
-  { title: "Supervisor", agents: [["supervisor", "Resolve + synthesize"]] },
-  { title: "A2A Dispatch", agents: [["dispatch", "Contractor"]] },
+const STOPS: { title: string; agents: Agent[] }[] = [
+  { title: "Received", agents: ["intake"] },
+  { title: "Checked", agents: ["router", "auditor"] },
+  { title: "Planned", agents: ["supervisor"] },
+  { title: "Crew sent", agents: ["dispatch"] },
 ];
 
 function derive(events: WorkflowEvent[]) {
   const state: Record<Agent, State> = { intake: "idle", router: "idle", auditor: "idle", supervisor: "idle", dispatch: "idle" };
-  const tools: Partial<Record<Agent, Record<string, number>>> = {};
   for (const e of events) {
     const agent = e.agent as Agent;
     switch (e.type) {
       case "agent_started":
         state[agent] = "active";
         break;
-      case "mcp_tool_called": {
-        const counts = (tools[agent] ??= {});
-        counts[e.data.tool] = (counts[e.data.tool] ?? 0) + 1;
-        break;
-      }
       case "debate_message":
         // The supervisor is only finished once it hands over the work order.
         if (e.data.from !== "supervisor" || e.data.to === "dispatch") state[agent] = "done";
@@ -50,39 +44,41 @@ function derive(events: WorkflowEvent[]) {
         break;
     }
   }
-  return { state, tools };
+  return state;
 }
 
+/** Combines the states of the agents behind one stop on the road. */
+function stopState(states: State[]): State {
+  for (const s of ["stopped", "paused", "active"] as const) {
+    if (states.includes(s)) return s;
+  }
+  return states.every((s) => s === "done") ? "done" : "idle";
+}
+
+/** The road a complaint travels, with a truck showing how far it has got. */
 export default function AgentGraph({ events }: { events: WorkflowEvent[] }) {
-  const { state, tools } = derive(events);
+  const state = derive(events);
+  const stops = STOPS.map((s) => ({ ...s, state: stopState(s.agents.map((a) => state[a])) }));
+  const reached = Math.max(0, stops.findLastIndex((s) => s.state !== "idle"));
+
   return (
-    <section className="card" aria-label="Agent pipeline">
-      <ol className="grid gap-2 sm:grid-cols-2 2xl:grid-cols-4">
-        {STAGES.map((stage, i) => (
-          <li key={stage.title} className="flex min-w-0 items-center gap-2">
-            <div className="h-full min-w-0 flex-1 rounded-lg border border-line bg-canvas p-3">
-              <h3 className="mb-2 text-xs font-semibold">{stage.title}</h3>
-              {stage.agents.map(([agent, label]) => (
-                <div key={agent} className="mb-1">
-                  <p className="flex items-center gap-2 text-xs text-slate-400">
-                    <span className={`size-2 rounded-full ${DOT[state[agent]]}`} />
-                    {label}
-                    <span className="ml-auto font-mono text-[10px]">
-                      {state[agent] === "paused" ? "on hold" : state[agent]}
-                    </span>
-                  </p>
-                  <div className="mt-1 flex flex-wrap gap-1">
-                    {Object.entries(tools[agent] ?? {}).map(([tool, n]) => (
-                      <span key={tool} className="rounded-full border border-cyan-500/30 px-2 font-mono text-[10px] break-all text-cyan-300">
-                        {tool}
-                        {n > 1 && ` ×${n}`}
-                      </span>
-                    ))}
-                  </div>
-                </div>
-              ))}
-            </div>
-            {i < STAGES.length - 1 && <ChevronRight className="hidden size-4 shrink-0 text-slate-600 2xl:block" aria-hidden />}
+    <section className="card" aria-label="Progress">
+      <div className="relative h-8">
+        <div className="absolute inset-x-[12.5%] top-3 h-3 rounded-full bg-ink/80">
+          <div className="mx-2 mt-[5px] border-t-2 border-dashed border-white/70" />
+        </div>
+        <Truck aria-hidden
+          className="absolute top-0 size-8 -translate-x-1/2 rounded-full border-2 border-ink bg-marigold-soft p-1 transition-[left] duration-700 ease-in-out"
+          style={{ left: `${12.5 + reached * 25}%` }} />
+      </div>
+      <ol className="mt-2 grid grid-cols-4 text-center">
+        {stops.map((s) => (
+          <li key={s.title} className="flex flex-col items-center gap-1">
+            <span className={`size-3 rounded-full border-2 ${DOT[s.state]}`} />
+            <span className="text-xs font-semibold">{s.title}</span>
+            <span className="text-[11px] text-muted">
+              {s.state === "idle" ? "waiting" : s.state === "paused" ? "needs approval" : s.state === "active" ? "working" : s.state}
+            </span>
           </li>
         ))}
       </ol>

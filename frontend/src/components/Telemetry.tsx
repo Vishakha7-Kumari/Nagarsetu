@@ -50,20 +50,20 @@ export function TelemetryHeader() {
   return (
     <header className="flex flex-wrap items-center justify-between gap-3 border-b border-line bg-surface px-4 py-3">
       <h1 className="flex items-center gap-2 font-mono text-base font-semibold tracking-tight">
-        <RadioTower className="size-5 text-cyan-400" aria-hidden />
-        NagarSetu <span className="text-slate-500">{"//"}</span> Civic Swarm OS
+        <RadioTower className="size-5 text-leaf" aria-hidden />
+        NagarSetu <span className="text-muted">{"//"}</span> Civic Swarm OS
       </h1>
       <div className="flex flex-wrap items-center gap-4 font-mono text-xs">
         {mode === "offline" && (
-          <span className="rounded border border-amber-500/40 px-2 py-1 text-amber-300">
+          <span className="rounded border border-marigold/40 bg-marigold-soft px-2 py-1 text-marigold">
             OFFLINE MODEL: keyword rules, not Gemini
           </span>
         )}
         <span className="flex items-center gap-2" role="status">
-          <span className={`size-2 rounded-full ${online ? "bg-emerald-400" : "bg-rose-400"}`} />
+          <span className={`size-2 rounded-full ${online ? "bg-leaf" : "bg-brick"}`} />
           {online ? "API connected" : "API unreachable"}
         </span>
-        <span className="flex items-center gap-1 rounded-lg border border-emerald-500/30 px-3 py-1.5 text-emerald-300">
+        <span className="flex items-center gap-1 rounded-lg border border-leaf/30 bg-leaf-soft px-3 py-1.5 text-leaf">
           <IndianRupee className="size-3.5" aria-hidden />
           Saved under DLP warranty: <strong>{rupees(saved)}</strong>
         </span>

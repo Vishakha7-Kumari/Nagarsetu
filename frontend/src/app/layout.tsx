@@ -4,13 +4,13 @@ import "./globals.css";
 
 export const metadata: Metadata = {
   title: "NagarSetu // Civic Swarm OS",
-  description: "Multi-agent civic grievance triage",
+  description: "Follow a civic complaint from report to repair crew",
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en" className="dark">
-      <body className="min-h-screen text-slate-200 antialiased">
+    <html lang="en">
+      <body className="min-h-screen antialiased">
         <TelemetryProvider>
           <TelemetryHeader />
           {children}

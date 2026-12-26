@@ -1,21 +1,42 @@
 @import "tailwindcss";
 
 @theme {
-  --color-canvas: #0b0f17;
-  --color-surface: #111827;
-  --color-line: #1f2a3c;
+  --color-canvas: #faf5ec;
+  --color-surface: #ffffff;
+  --color-line: #e6dccb;
+  --color-ink: #2d2a24;
+  --color-muted: #6f675a;
+  --color-leaf: #2f7d5c;
+  --color-leaf-soft: #e3f1ea;
+  --color-marigold: #a85a08;
+  --color-marigold-soft: #fdeed6;
+  --color-brick: #b3261e;
+  --color-sky: #23688f;
+  --color-sky-soft: #e2eff6;
+
+  --animate-rise: rise 0.35s ease-out both;
+  --animate-stamp: stamp 0.45s cubic-bezier(0.2, 1.4, 0.4, 1) both;
+
+  @keyframes rise {
+    from { opacity: 0; transform: translateY(8px); }
+  }
+  @keyframes stamp {
+    from { opacity: 0; transform: scale(2.4) rotate(-20deg); }
+    to { opacity: 1; transform: scale(1) rotate(-8deg); }
+  }
 }
 
 html {
-  color-scheme: dark;
+  color-scheme: light;
 }
 
 body {
   background: var(--color-canvas);
+  color: var(--color-ink);
 }
 
 @utility card {
-  border-radius: 0.75rem;
+  border-radius: 1rem;
   border: 1px solid var(--color-line);
   background: var(--color-surface);
   padding: 1rem;
@@ -23,9 +44,16 @@ body {
 
 @utility field {
   width: 100%;
-  border-radius: 0.5rem;
+  border-radius: 0.6rem;
   border: 1px solid var(--color-line);
   background: var(--color-canvas);
   padding: 0.5rem 0.75rem;
   font-size: 0.875rem;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 1ms !important;
+    transition-property: none !important;
+  }
 }

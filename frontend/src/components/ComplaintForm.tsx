@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { ImagePlus, Loader2, Send, X } from "lucide-react";
 import { createTicket } from "@/lib/api";
+import WardMap from "./WardMap";
 
 const SCENARIOS = [
   {
@@ -25,17 +26,6 @@ const SCENARIOS = [
   },
   { label: "D · Spam", description: "lol blurry selfie with my friends at the party", latitude: 30.89, longitude: 75.81 },
 ];
-
-const WARDS = [
-  ["1 · Old City", 30.89, 75.81],
-  ["2 · Civil Lines", 30.89, 75.83],
-  ["3 · Sarabha Nagar", 30.89, 75.85],
-  ["4 · Station Road", 30.89, 75.87],
-  ["5 · Industrial Area", 30.91, 75.81],
-  ["6 · BRS Nagar", 30.91, 75.83],
-  ["7 · Model Town Border", 30.91, 75.85],
-  ["8 · Focal Point", 30.91, 75.87],
-] as const;
 
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 
@@ -88,20 +78,20 @@ export default function ComplaintForm({ onCreated }: { onCreated: (ticketId: str
 
   return (
     <form onSubmit={submit} className="card space-y-3">
-      <h2 className="text-sm font-semibold">Citizen intake</h2>
+      <h2 className="text-sm font-semibold">Report a problem</h2>
       <div className="flex flex-wrap gap-2">
         {SCENARIOS.map((s) => (
           <button
             key={s.label}
             type="button"
             onClick={() => applyScenario(s)}
-            className="rounded-full border border-line px-3 py-1 text-xs hover:border-cyan-500 hover:text-cyan-300"
+            className="rounded-full border border-line px-3 py-1 text-xs hover:border-leaf hover:bg-leaf-soft"
           >
             {s.label}
           </button>
         ))}
       </div>
-      <label className="block text-xs text-slate-400">
+      <label className="block text-xs text-muted">
         Description
         <textarea
           required
@@ -110,40 +100,21 @@ export default function ComplaintForm({ onCreated }: { onCreated: (ticketId: str
           value={description}
           onChange={(e) => setDescription(e.target.value)}
           placeholder="What is wrong, and where?"
-          className="field mt-1 text-slate-200"
+          className="field mt-1 text-ink"
         />
       </label>
-      <label className="block text-xs text-slate-400">
-        Ward coordinates
-        <select
-          className="field mt-1 text-slate-200"
-          value={`${latitude},${longitude}`}
-          onChange={(e) => {
-            const [lat, lon] = e.target.value.split(",");
-            if (lat && lon) {
-              setLatitude(lat);
-              setLongitude(lon);
-            }
-          }}
-        >
-          <option value="">Custom location</option>
-          {WARDS.map(([name, lat, lon]) => (
-            <option key={name} value={`${lat},${lon}`}>
-              Ward {name}
-            </option>
-          ))}
-        </select>
-      </label>
+      <WardMap latitude={Number(latitude)} longitude={Number(longitude)}
+        onPick={(lat, lon) => { setLatitude(lat); setLongitude(lon); }} />
       <div className="grid grid-cols-2 gap-2">
-        <label className="text-xs text-slate-400">
+        <label className="text-xs text-muted">
           Latitude
           <input required type="number" step="any" min={-90} max={90} value={latitude}
-            onChange={(e) => setLatitude(e.target.value)} className="field mt-1 font-mono text-slate-200" />
+            onChange={(e) => setLatitude(e.target.value)} className="field mt-1 font-mono text-ink" />
         </label>
-        <label className="text-xs text-slate-400">
+        <label className="text-xs text-muted">
           Longitude
           <input required type="number" step="any" min={-180} max={180} value={longitude}
-            onChange={(e) => setLongitude(e.target.value)} className="field mt-1 font-mono text-slate-200" />
+            onChange={(e) => setLongitude(e.target.value)} className="field mt-1 font-mono text-ink" />
         </label>
       </div>
       {image ? (
@@ -157,17 +128,17 @@ export default function ComplaintForm({ onCreated }: { onCreated: (ticketId: str
           </button>
         </div>
       ) : (
-        <label className="flex cursor-pointer items-center justify-center gap-2 rounded-lg border border-dashed border-line py-3 text-xs text-slate-400 focus-within:border-cyan-500 hover:border-cyan-500">
+        <label className="flex cursor-pointer items-center justify-center gap-2 rounded-lg border border-dashed border-line py-3 text-xs text-muted focus-within:border-leaf hover:border-leaf">
           <ImagePlus className="size-4" aria-hidden /> Attach a photo (optional)
           <input type="file" accept="image/jpeg,image/png,image/webp" className="sr-only"
             onChange={(e) => readImage(e.target.files?.[0])} />
         </label>
       )}
-      {error && <p role="alert" className="text-xs text-rose-300">{error}</p>}
+      {error && <p role="alert" className="text-xs text-brick">{error}</p>}
       <button type="submit" disabled={busy}
-        className="flex w-full items-center justify-center gap-2 rounded-lg bg-cyan-500 py-2.5 text-sm font-semibold text-slate-950 hover:bg-cyan-400 disabled:opacity-50">
+        className="flex w-full items-center justify-center gap-2 rounded-lg bg-leaf py-2.5 text-sm font-semibold text-white hover:brightness-110 disabled:opacity-50">
         {busy ? <Loader2 className="size-4 animate-spin" aria-hidden /> : <Send className="size-4" aria-hidden />}
-        Submit Grievance
+        Send my complaint
       </button>
     </form>
   );
